@@ -50,15 +50,23 @@ class ClassVotingTracker:
         window: Number of recent frames whose probabilities are averaged.
         min_hits: Frames after which a track is confirmed.
         max_misses: Frames a track survives without a detection.
+        instant_confidence: A track whose voted class probability reaches this value is
+            confirmed at once, without waiting for ``min_hits`` frames (None: never).
     """
 
     def __init__(
-        self, gate: float = 2.0, window: int = 5, min_hits: int = 2, max_misses: int = 3
+        self,
+        gate: float = 2.0,
+        window: int = 5,
+        min_hits: int = 2,
+        max_misses: int = 3,
+        instant_confidence: Optional[float] = None,
     ) -> None:
         self.gate = gate
         self.window = window
         self.min_hits = min_hits
         self.max_misses = max_misses
+        self.instant_confidence = instant_confidence
         self.tracks: List[Track] = []
         self._next_id = 0
 
@@ -102,14 +110,11 @@ class ClassVotingTracker:
                 self._next_id += 1
                 new_tracks.append(track)
             track.history.append(np.asarray(probs, dtype=np.float64))
-            results.append(
-                TrackedObject(
-                    track.track_id,
-                    np.mean(track.history, axis=0),
-                    track.hits,
-                    track.hits >= self.min_hits,
-                )
+            voted = np.mean(track.history, axis=0)
+            confirmed = track.hits >= self.min_hits or (
+                self.instant_confidence is not None and voted.max() >= self.instant_confidence
             )
+            results.append(TrackedObject(track.track_id, voted, track.hits, confirmed))
         survivors = []
         for index, track in enumerate(self.tracks):
             if index not in matched:

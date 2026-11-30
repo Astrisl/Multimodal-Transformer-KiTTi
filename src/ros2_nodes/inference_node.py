@@ -45,15 +45,8 @@ from sensor_msgs.msg import Image, PointCloud2
 from vision_msgs.msg import Detection3DArray
 from visualization_msgs.msg import MarkerArray
 
-from multimodal_transformer.data_pipeline.image_cropper import box_to_image_roi, crop_image
-from multimodal_transformer.data_pipeline.lidar_cropper import crop_points_in_boxes
-from multimodal_transformer.data_pipeline.normalization import PointCloudNormalizer
-from multimodal_transformer.data_pipeline.sample_builder import (
-    MultimodalSampleBuilder,
-    build_image_transform,
-    to_rgb,
-)
-from multimodal_transformer.model.inference_engine import ObjectClassifier, create_backend
+from multimodal_transformer.data_pipeline.sample_builder import to_rgb
+from multimodal_transformer.model.frame_pipeline import CandidateClassifier
 from multimodal_transformer.ros2_nodes.conversions import (
     detection_to_box,
     detections_to_markers,
@@ -107,16 +100,9 @@ class InferenceNode(Node):
         p = {name: self.get_parameter(name).value for name in PARAMETERS}
         self.p = p
 
-        self.class_names: List[str] = list(p["class_names"])
-        self.calibration = Calibration.from_yaml(p["calibration_file"])
-        self.builder = MultimodalSampleBuilder(
-            normalizer=PointCloudNormalizer(p["num_points"], p["intensity_scale"]),
-            image_transform=build_image_transform(),
-            min_image_brightness=p["min_image_brightness"],
-        )
-        self.classifier = ObjectClassifier(
-            create_backend(p, len(self.class_names)), self.class_names
-        )
+        # Cropping and batched classification are shared with the offline replay.
+        self.candidates = CandidateClassifier(p, Calibration.from_yaml(p["calibration_file"]))
+        self.class_names: List[str] = self.candidates.class_names
         self.bridge = CvBridge()
 
         self.journal: Optional[AsyncDetectionJournal] = None
@@ -206,31 +192,11 @@ class InferenceNode(Node):
         if image is None:
             self.stats["lidar_only_frames"] += 1
 
-        boxes, patches, clouds = [], [], []
         parsed = [detection_to_box(det) for det in candidates.detections]
-        crops = crop_points_in_boxes(scan, [box for box, _, _ in parsed])
-        for (box, yaw, size), points in zip(parsed, crops):
-            if points.shape[0] < self.p["min_points"]:
-                continue
-            patch = None
-            if image is not None:
-                corners_rect = self.calibration.lidar_to_rect(box.corners())
-                roi = box_to_image_roi(
-                    corners_rect, self.calibration, image.shape[:2], self.p["image_padding"]
-                )
-                patch = crop_image(image, roi) if roi else None
-            boxes.append((box, yaw, size))
-            patches.append(patch)
-            clouds.append(points)
-
-        predictions = []
-        step = self.p["max_batch"]
-        for i in range(0, len(clouds), step):
-            batch = self.builder.build_batch(patches[i : i + step], clouds[i : i + step])
-            predictions += self.classifier.predict(batch)
+        kept, predictions, _ = self.candidates.classify(scan, [box for box, _, _ in parsed], image)
 
         detections, records = [], []
-        for (box, yaw, size), pred in zip(boxes, predictions):
+        for (box, yaw, size), pred in zip((parsed[i] for i in kept), predictions):
             if pred.confidence < self.p["min_confidence"]:
                 continue
             if pred.class_name in self.p["reject_classes"]:  # clutter, not an object

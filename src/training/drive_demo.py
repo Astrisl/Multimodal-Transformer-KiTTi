@@ -2,7 +2,8 @@
 
 Runs, frame by frame, the same steps as the ROS 2 nodes (``roi_extraction`` ->
 ``multimodal_inference``) with the parameters of ``config/ros2_pipeline.yaml``, but without
-ROS, so it works on any machine with the project installed. It measures
+ROS, so it works on any machine with the project installed (the frame logic itself is in
+``model/frame_pipeline.py``). It measures
 
 * the time of every stage (candidate extraction, sample building, model),
 * how many annotated objects (KITTI tracklets) the clustering finds,
@@ -20,36 +21,17 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import cv2
 import numpy as np
 import yaml
 
-from multimodal_transformer.data_pipeline.image_candidates import (
-    PersonDetector,
-    duplicate_losers,
-    frustum_candidates,
-)
-from multimodal_transformer.data_pipeline.image_cropper import box_to_image_roi, crop_image
 from multimodal_transformer.data_pipeline.kitti_raw import KittiRawDrive, Tracklet
-from multimodal_transformer.data_pipeline.lidar_cropper import crop_points_in_boxes
-from multimodal_transformer.data_pipeline.normalization import PointCloudNormalizer
-from multimodal_transformer.data_pipeline.roi_extraction import RoiConfig, RoiExtractor
-from multimodal_transformer.data_pipeline.sample_builder import (
-    MultimodalSampleBuilder,
-    build_image_transform,
-)
-from multimodal_transformer.model.inference_engine import (
-    ObjectClassifier,
-    Prediction,
-    create_backend,
-)
-from multimodal_transformer.utils.calibration import Calibration
+from multimodal_transformer.model.frame_pipeline import Detection, FramePipeline
 from multimodal_transformer.utils.geometry import OrientedBox, box_edges
 from multimodal_transformer.utils.tracking import ClassVotingTracker
 
@@ -58,25 +40,7 @@ CLASSES = ("Car", "Pedestrian", "Cyclist")
 # right nor a false alarm (e.g. a Van called "Car").
 IGNORED_TYPES = ("Van", "Truck", "Tram", "Misc", "Person_sitting")
 COLORS_BGR = {"Car": (255, 153, 25), "Pedestrian": (51, 77, 255), "Cyclist": (25, 230, 255)}
-REJECTED = ("Background",)  # predictions of these classes are not published
 WARMUP_FRAMES = 3
-
-
-@dataclass
-class Detection:
-    box: OrientedBox
-    pred: Prediction
-    in_camera: bool
-    gt_type: Optional[str] = None  # annotated type of the matched tracklet
-    source: str = "cluster"  # "image": candidate found through a 2D detection
-    confirmed: bool = True  # False while its track is younger than the tracker's min_hits
-
-    def published(self, min_conf: float) -> bool:
-        return (
-            self.confirmed
-            and self.pred.confidence >= min_conf
-            and self.pred.class_name not in REJECTED
-        )
 
 
 @dataclass
@@ -88,107 +52,8 @@ class GroundTruth:
     found: bool = False
 
 
-# ----------------------------------------------------------------------------- pipeline
-class DrivePipeline:
-    """The ROI extraction + inference node logic for one scan (no ROS)."""
-
-    def __init__(
-        self,
-        params: Dict,
-        calibration: Calibration,
-        image_candidates: bool = False,
-        person_score: float = 0.3,
-    ) -> None:
-        roi = {k: v for k, v in params["roi_extraction"].items() if hasattr(RoiConfig, k)}
-        roi = {k: tuple(v) if isinstance(v, list) else v for k, v in roi.items()}
-        self.extractor = RoiExtractor(RoiConfig(**roi))
-        p = params["multimodal_inference"]
-        self.p = p
-        self.calibration = calibration
-        self.builder = MultimodalSampleBuilder(
-            normalizer=PointCloudNormalizer(p["num_points"], p["intensity_scale"]),
-            image_transform=build_image_transform(),
-            min_image_brightness=p["min_image_brightness"],
-        )
-        self.classifier = ObjectClassifier(
-            create_backend(p, len(p["class_names"])), p["class_names"]
-        )
-        # People are also looked for in the image (clustering merges them with walls).
-        self.detector = (
-            PersonDetector(p.get("device", "cuda"), person_score) if image_candidates else None
-        )
-
-    def in_camera(self, box: OrientedBox, image_shape: Tuple[int, int]) -> bool:
-        center = self.calibration.lidar_to_rect(box.center[None])
-        if center[0, 2] <= 0.5:
-            return False
-        uv, _ = self.calibration.rect_to_image(center)
-        u, v = uv[0]
-        return 0 <= u < image_shape[1] and 0 <= v < image_shape[0]
-
-    def run(self, scan: np.ndarray, image_rgb: Optional[np.ndarray]):
-        """Returns (all classified candidates incl. low confidence, stage times in ms)."""
-        t0 = time.perf_counter()
-        scene = self.extractor.analyse(scan)
-        candidates = scene.candidates
-        t1 = time.perf_counter()
-        if self.detector is not None and image_rgb is not None:
-            people = self.detector(image_rgb)
-            candidates = candidates + frustum_candidates(scene, people, self.calibration)
-        image_s = time.perf_counter() - t1
-
-        boxes, patches, clouds, kept = [], [], [], []
-        crops = crop_points_in_boxes(scan, [cand.box for cand in candidates])
-        for cand, points in zip(candidates, crops):
-            if points.shape[0] < self.p["min_points"]:
-                continue
-            kept.append(cand)
-            patch = None
-            if image_rgb is not None:
-                roi = box_to_image_roi(
-                    self.calibration.lidar_to_rect(cand.box.corners()),
-                    self.calibration,
-                    image_rgb.shape[:2],
-                    self.p["image_padding"],
-                )
-                patch = crop_image(image_rgb, roi) if roi else None
-            boxes.append(cand.box)
-            patches.append(patch)
-            clouds.append(points)
-
-        predictions: List[Prediction] = []
-        prep_s = 0.0
-        model_s = 0.0
-        step = self.p["max_batch"]
-        for i in range(0, len(clouds), step):
-            s0 = time.perf_counter()
-            batch = self.builder.build_batch(patches[i : i + step], clouds[i : i + step])
-            s1 = time.perf_counter()
-            predictions += self.classifier.predict(batch)
-            prep_s += s1 - s0
-            model_s += time.perf_counter() - s1
-        t2 = time.perf_counter()
-
-        shape = image_rgb.shape[:2] if image_rgb is not None else (375, 1242)
-        detections = [
-            Detection(box, pred, self.in_camera(box, shape), source=cand.source)
-            for box, pred, cand in zip(boxes, predictions, kept)
-        ]
-        if self.detector is not None:
-            losers = set(duplicate_losers(kept, [p.class_name for p in predictions], REJECTED))
-            detections = [d for i, d in enumerate(detections) if i not in losers]
-        times = {
-            "roi_ms": 1000 * (t1 - t0),
-            "image_ms": 1000 * image_s,
-            "prep_ms": 1000 * (t2 - t1 - image_s - model_s),
-            "model_ms": 1000 * model_s,
-            "total_ms": 1000 * (t2 - t0),
-        }
-        return detections, times
-
-
 def ground_truth(
-    tracklets: List[Tracklet], frame: int, scan: np.ndarray, pipe: DrivePipeline, shape
+    tracklets: List[Tracklet], frame: int, scan: np.ndarray, pipe: FramePipeline, shape
 ) -> List[GroundTruth]:
     cfg = pipe.extractor.cfg
     out = []
@@ -206,8 +71,13 @@ def ground_truth(
     return out
 
 
-def match(detections: List[Detection], gts: List[GroundTruth]) -> None:
-    """Greedy nearest-centre matching in the ground plane (one detection per object)."""
+def match(detections: List[Detection], gts: List[GroundTruth]) -> List[Optional[str]]:
+    """Greedy nearest-centre matching in the ground plane (one detection per object).
+
+    Returns the annotated type of the object matched to every detection (or None) and
+    marks the matched objects as found.
+    """
+    gt_types: List[Optional[str]] = [None] * len(detections)
     pairs = []
     for di, det in enumerate(detections):
         for gi, gt in enumerate(gts):
@@ -221,8 +91,9 @@ def match(detections: List[Detection], gts: List[GroundTruth]) -> None:
             continue
         used_d.add(di)
         used_g.add(gi)
-        detections[di].gt_type = gts[gi].object_type
+        gt_types[di] = gts[gi].object_type
         gts[gi].found = True
+    return gt_types
 
 
 # ------------------------------------------------------------------------------ drawing
@@ -323,9 +194,14 @@ def evaluate_drive(args) -> Dict:
     min_conf = args.min_confidence if args.min_confidence is not None else inf["min_confidence"]
 
     drive = KittiRawDrive(args.drive)
-    pipe = DrivePipeline(params, drive.calibration, args.image_candidates, args.person_score)
-    tracker = ClassVotingTracker(min_hits=args.track_min_hits) if args.track else None
-    names = pipe.classifier.class_names
+    tracker = None
+    if args.track:
+        tracker = ClassVotingTracker(
+            min_hits=args.track_min_hits, instant_confidence=args.track_instant
+        )
+    pipe = FramePipeline(
+        params, drive.calibration, args.image_candidates, args.person_score, tracker
+    )
     tracklets = drive.tracklets()
     out_dir = Path(args.output_dir) / drive.drive_dir.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -340,34 +216,22 @@ def evaluate_drive(args) -> Dict:
         scan = drive.points(i)
         image_bgr = drive.image_bgr(i)
         image_rgb = None if args.lidar_only else image_bgr[:, :, ::-1].copy()
-        detections, times = pipe.run(scan, image_rgb)
-        if tracker is not None and detections:
-            pose = drive.lidar_poses[i] if drive.lidar_poses is not None else None
-            tracked = tracker.update(
-                np.array([d.box.center for d in detections]),
-                np.array([d.pred.probabilities for d in detections]),
-                pose,
-            )
-            for det, state in zip(detections, tracked):
-                best = int(np.argmax(state.probabilities))
-                det.pred = Prediction(
-                    best, names[best], float(state.probabilities[best]), state.probabilities
-                )
-                det.confirmed = state.confirmed
+        pose = drive.lidar_poses[i] if drive.lidar_poses is not None else None
+        detections, times = pipe.run(scan, image_rgb, pose)
         gts = ground_truth(tracklets, i, scan, pipe, image_bgr.shape[:2])
-        match(detections, gts)
+        gt_types = match(detections, gts)
 
         for gt in gts:
             if gt.object_type in CLASSES and gt.in_camera and gt.num_points >= args.min_gt_points:
                 gt_stats[(gt.object_type, "total")] += 1
                 gt_stats[(gt.object_type, "found")] += gt.found
-        for det in detections:
+        for det, gt_type in zip(detections, gt_types):
             if not det.in_camera:
                 continue
             confident = det.published(min_conf)
-            if det.gt_type in CLASSES:
-                confusion[(det.gt_type, det.pred.class_name if confident else "dropped")] += 1
-            elif det.gt_type in IGNORED_TYPES:
+            if gt_type in CLASSES:
+                confusion[(gt_type, det.pred.class_name if confident else "dropped")] += 1
+            elif gt_type in IGNORED_TYPES:
                 det_stats["ignored_type"] += 1
             elif confident:
                 det_stats[f"clutter_{det.pred.class_name}"] += 1
@@ -504,6 +368,12 @@ def main() -> None:
     ap.add_argument("--track", action="store_true", help="track objects and vote for the class")
     ap.add_argument(
         "--track-min-hits", type=int, default=2, help="frames before a track is published"
+    )
+    ap.add_argument(
+        "--track-instant",
+        type=float,
+        default=None,
+        help="publish a new track at once when its class probability reaches this value",
     )
     ap.add_argument("--no-video", action="store_true")
     ap.add_argument("--fps", type=float, default=10.0)

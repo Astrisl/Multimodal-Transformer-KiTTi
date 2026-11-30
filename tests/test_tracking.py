@@ -64,3 +64,11 @@ def test_moving_object_is_followed_by_its_velocity():
     # After the gap the object is 3 m from its last position - beyond the gate, but
     # where its velocity says it should be.
     assert len(ids) == 1 and state.hits == 5
+
+
+def test_confident_track_is_confirmed_at_once_when_asked():
+    center = np.array([[10.0, 2.0, 0.0], [20.0, 0.0, 0.0]])
+    probs = np.stack([np.array([0.97, 0.02, 0.01]), np.array([0.6, 0.3, 0.1])])
+    sure, unsure = ClassVotingTracker(min_hits=2, instant_confidence=0.9).update(center, probs)
+    assert sure.confirmed and not unsure.confirmed
+    assert not any(s.confirmed for s in ClassVotingTracker(min_hits=2).update(center, probs))
