@@ -11,6 +11,8 @@ Arguments:
     params_file      ROS parameters (default config/ros2_pipeline.yaml)
     kitti_split_dir  If set, KITTI Object frames are replayed instead of live sensors
     kitti_raw_dir    If set, a KITTI raw drive is replayed (with ego motion as TF)
+    image_candidates Also take candidates from 2D person detections (needs the camera)
+    track            Track objects and vote for the class along each track
     use_slam         Start FAST-LIO2 (needs a LiDAR with IMU; not with KITTI replay)
     fast_lio_config  FAST-LIO2 config file name inside the fast_lio package
     rviz             Start RViz2
@@ -72,6 +74,8 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument("kitti_split_dir", default_value=""),
         DeclareLaunchArgument("kitti_raw_dir", default_value=""),
+        DeclareLaunchArgument("image_candidates", default_value="false"),
+        DeclareLaunchArgument("track", default_value="false"),
         DeclareLaunchArgument("use_slam", default_value="true"),
         DeclareLaunchArgument("fast_lio_config", default_value="mid360.yaml"),
         DeclareLaunchArgument("rviz", default_value="true"),
@@ -90,16 +94,28 @@ def generate_launch_description() -> LaunchDescription:
         "-p", f"calibration_out:={KITTI_CALIBRATION}",
         condition=replay,
     )  # fmt: skip
-    roi = python_node("roi_extraction_node")
-    inference_live = python_node("inference_node", condition=live)
+    image_candidates = ["image_candidates:=", LaunchConfiguration("image_candidates")]
+    track = ["track:=", LaunchConfiguration("track")]
+    roi_live = python_node("roi_extraction_node", condition=live)
+    # The player publishes reliably, so with replay the nodes subscribe reliably too and
+    # no camera frame is lost.
+    roi_replay = python_node("roi_extraction_node", "-p", "reliable_input:=true", condition=replay)
+    inference_live = python_node(
+        "inference_node", "-p", image_candidates, "-p", track, condition=live
+    )
     # With replay, the calibration file is produced by the player at start-up, so the
     # inference node is delayed until it exists.
     inference_replay = TimerAction(
         period=3.0,
         actions=[
             python_node(
-                "inference_node", "-p", f"calibration_file:={KITTI_CALIBRATION}", condition=replay
-            )
+                "inference_node",
+                "-p", image_candidates,
+                "-p", track,
+                "-p", f"calibration_file:={KITTI_CALIBRATION}",
+                "-p", "reliable_input:=true",
+                condition=replay,
+            )  # fmt: skip
         ],
     )
 
@@ -120,4 +136,6 @@ def generate_launch_description() -> LaunchDescription:
         condition=IfCondition(LaunchConfiguration("rviz")),
     )
 
-    return LaunchDescription(args + [player, slam, roi, inference_live, inference_replay, rviz])
+    return LaunchDescription(
+        args + [player, slam, roi_live, roi_replay, inference_live, inference_replay, rviz]
+    )

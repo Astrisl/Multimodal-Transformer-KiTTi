@@ -30,6 +30,7 @@ from multimodal_transformer.data_pipeline.roi_extraction import (
     Scene,
 )
 from multimodal_transformer.utils.calibration import Calibration
+from multimodal_transformer.utils.geometry import OrientedBox
 
 COCO_PERSON = 1
 
@@ -89,6 +90,36 @@ def densest_range(ranges: np.ndarray, window: float) -> Tuple[float, int]:
     counts = np.searchsorted(order, order + window, side="right") - np.arange(order.size)
     best = int(np.argmax(counts))
     return float(order[best]), int(counts[best])
+
+
+def ground_from_boxes(
+    boxes: Sequence[OrientedBox],
+    min_boxes: int = 4,
+    tolerance: float = 0.1,
+    max_tilt_deg: float = 15.0,
+) -> Optional[np.ndarray]:
+    """Ground plane (a, b, c, d), c > 0, recovered from the bottoms of cluster boxes.
+
+    The ROI extractor lowers every box to the ground, so the bottoms of the boxes lie on
+    the ground plane; a box that already reached below it is an outlier on the lower
+    side and is dropped. This gives the inference node the plane without a message of
+    its own. Returns None when there are too few boxes or the fit is not a ground plane.
+    """
+    if len(boxes) < min_boxes:
+        return None
+    bottoms = np.array([box.center - [0.0, 0.0, box.half_extents[2]] for box in boxes])
+    design = np.column_stack([bottoms[:, 0], bottoms[:, 1], np.ones(len(bottoms))])
+    keep = np.ones(len(bottoms), dtype=bool)
+    for _ in range(4):
+        if keep.sum() < min_boxes:
+            return None
+        coef, *_ = np.linalg.lstsq(design[keep], bottoms[keep, 2], rcond=None)
+        keep = bottoms[:, 2] - design @ coef > -tolerance
+    normal = np.array([-coef[0], -coef[1], 1.0])
+    scale = np.linalg.norm(normal)
+    if np.degrees(np.arccos(1.0 / scale)) > max_tilt_deg:
+        return None
+    return np.append(normal, -coef[2]) / scale
 
 
 def frustum_candidates(

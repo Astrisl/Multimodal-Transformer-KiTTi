@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Iterable, List, Optional, Sequence, Tuple
+import threading
+from collections import deque
+from typing import Deque, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from builtin_interfaces.msg import Duration, Time
-from geometry_msgs.msg import Point, Pose, Quaternion, Vector3
-from sensor_msgs.msg import PointCloud2
+from cv_bridge import CvBridge
+from geometry_msgs.msg import Point, Pose, Quaternion, Transform, Vector3
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Image, PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import ColorRGBA, Header
 from vision_msgs.msg import BoundingBox3D, Detection3D, Detection3DArray, ObjectHypothesisWithPose
 from visualization_msgs.msg import Marker, MarkerArray
 
+from multimodal_transformer.data_pipeline.sample_builder import to_rgb
 from multimodal_transformer.utils.geometry import OrientedBox, box_edges
 
 # Different drivers name the return strength differently (Velodyne / Ouster / Livox).
@@ -28,6 +33,65 @@ UNKNOWN_COLOR = (0.7, 0.7, 0.7)
 
 def stamp_to_sec(stamp: Time) -> float:
     return stamp.sec + stamp.nanosec * 1e-9
+
+
+def sensor_qos(depth: int, reliable: bool = False) -> QoSProfile:
+    """QoS of a scan or image subscription that keeps the ``depth`` newest messages.
+
+    Sensor drivers publish best effort, which a reliable subscription cannot receive, so
+    best effort is the default. Large messages (a camera frame, a scan) are sent in
+    fragments, and with best effort a message that loses one fragment is lost; when the
+    publisher is reliable (``kitti_player``), ``reliable`` avoids that.
+    """
+    policy = ReliabilityPolicy.RELIABLE if reliable else ReliabilityPolicy.BEST_EFFORT
+    return QoSProfile(depth=depth, reliability=policy)
+
+
+class ImageBuffer:
+    """Latest camera frames; gives the one closest in time to a LiDAR scan.
+
+    Camera and LiDAR run at different rates, so frames are buffered as they arrive
+    (from their own callback group) and matched to a scan by stamp. Thread-safe.
+    """
+
+    def __init__(self, size: int, max_sync_dt: float) -> None:
+        self.max_sync_dt = max_sync_dt
+        self._images: Deque[Tuple[float, Image]] = deque(maxlen=size)
+        self._lock = threading.Lock()
+        self._bridge = CvBridge()
+
+    def push(self, msg: Image) -> None:
+        with self._lock:
+            self._images.append((stamp_to_sec(msg.header.stamp), msg))
+
+    def closest(self, stamp: float) -> Tuple[Optional[np.ndarray], Optional[float], str]:
+        """RGB frame closest to ``stamp`` and its stamp, or (None, None, reason)."""
+        with self._lock:
+            buffered = list(self._images)
+        if not buffered:
+            return None, None, "No camera frames yet"
+        cam_ts, msg = min(buffered, key=lambda item: abs(item[0] - stamp))
+        if abs(cam_ts - stamp) > self.max_sync_dt:
+            return None, None, f"Camera out of sync by {abs(cam_ts - stamp) * 1000:.0f} ms"
+        try:
+            image = self._bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
+        except Exception as exc:  # noqa: BLE001 - a corrupt image must not stop the node
+            return None, None, f"Image conversion failed: {exc}"
+        return to_rgb(image, msg.encoding), cam_ts, ""
+
+
+def transform_to_matrix(transform: Transform) -> np.ndarray:
+    """Homogeneous matrix [4, 4] of a geometry_msgs/Transform."""
+    q, t = transform.rotation, transform.translation
+    x, y, z, w = q.x, q.y, q.z, q.w
+    matrix = np.eye(4)
+    matrix[:3, :3] = [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]
+    matrix[:3, 3] = [t.x, t.y, t.z]
+    return matrix
 
 
 def pointcloud2_to_array(msg: PointCloud2) -> np.ndarray:

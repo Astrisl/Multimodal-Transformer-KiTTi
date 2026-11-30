@@ -27,7 +27,11 @@ from multimodal_transformer.data_pipeline.image_candidates import (
 from multimodal_transformer.data_pipeline.image_cropper import box_to_image_roi, crop_image
 from multimodal_transformer.data_pipeline.lidar_cropper import crop_points_in_boxes
 from multimodal_transformer.data_pipeline.normalization import PointCloudNormalizer
-from multimodal_transformer.data_pipeline.roi_extraction import RoiConfig, RoiExtractor
+from multimodal_transformer.data_pipeline.roi_extraction import (
+    ObjectCandidate,
+    RoiConfig,
+    RoiExtractor,
+)
 from multimodal_transformer.data_pipeline.sample_builder import (
     MultimodalSampleBuilder,
     build_image_transform,
@@ -54,6 +58,7 @@ class Detection:
     source: str = "cluster"  # "image": candidate found through a 2D detection
     confirmed: bool = True  # False while its track is not confirmed by the tracker
     track_id: Optional[int] = None
+    index: int = -1  # position of its candidate among the classified ones
 
     def published(self, min_confidence: float, rejected: Sequence[str] = ("Background",)) -> bool:
         return (
@@ -124,6 +129,51 @@ class CandidateClassifier:
             model_s += time.perf_counter() - t0
         total_s = time.perf_counter() - start
         return kept, predictions, {"prep_s": total_s - model_s, "model_s": model_s}
+
+
+def resolve_detections(
+    candidates: Sequence[ObjectCandidate],
+    predictions: Sequence[Prediction],
+    class_names: Sequence[str],
+    rejected: Sequence[str] = ("Background",),
+    tracker: Optional[ClassVotingTracker] = None,
+    pose: Optional[np.ndarray] = None,
+) -> List[Detection]:
+    """Turns classified candidates into the detections of the frame.
+
+    Of an image-guided candidate and a cluster that cover one object, one is kept. With
+    a tracker, the per-frame probabilities are replaced by the vote of the track and
+    ``confirmed`` tells whether the track may be shown. Shared by the offline pipeline
+    and the ROS 2 inference node.
+
+    Args:
+        candidates: Classified candidates.
+        predictions: One prediction per candidate.
+        class_names: Class names in the order of the probabilities.
+        rejected: Classes that are not objects.
+        tracker: Optional tracker, updated with this frame.
+        pose: Sensor pose [4, 4] in a fixed frame for the tracker (optional).
+    """
+    detections = [
+        Detection(cand.box, pred, True, source=cand.source, index=i)
+        for i, (cand, pred) in enumerate(zip(candidates, predictions))
+    ]
+    if any(cand.source == "image" for cand in candidates):
+        losers = set(
+            duplicate_losers(candidates, [pred.class_name for pred in predictions], rejected)
+        )
+        detections = [d for d in detections if d.index not in losers]
+    if tracker is not None:
+        centers = np.array([d.box.center for d in detections]).reshape(-1, 3)
+        probabilities = np.array([d.pred.probabilities for d in detections])
+        for det, state in zip(detections, tracker.update(centers, probabilities, pose)):
+            best = int(np.argmax(state.probabilities))
+            det.pred = Prediction(
+                best, class_names[best], float(state.probabilities[best]), state.probabilities
+            )
+            det.confirmed = state.confirmed
+            det.track_id = state.track_id
+    return detections
 
 
 class FramePipeline:
@@ -201,26 +251,16 @@ class FramePipeline:
             scan, [cand.box for cand in candidates], image_rgb
         )
         shape = image_rgb.shape[:2] if image_rgb is not None else DEFAULT_IMAGE_SHAPE
-        detections = [
-            Detection(
-                candidates[i].box,
-                pred,
-                self.in_camera(candidates[i].box, shape),
-                source=candidates[i].source,
-            )
-            for i, pred in zip(kept, predictions)
-        ]
-        if self.detector is not None:
-            losers = set(
-                duplicate_losers(
-                    [candidates[i] for i in kept],
-                    [pred.class_name for pred in predictions],
-                    self.rejected,
-                )
-            )
-            detections = [d for i, d in enumerate(detections) if i not in losers]
-        if self.tracker is not None:
-            self._track(detections, pose)
+        detections = resolve_detections(
+            [candidates[i] for i in kept],
+            predictions,
+            self.class_names,
+            self.rejected,
+            self.tracker,
+            pose,
+        )
+        for det in detections:
+            det.in_camera = self.in_camera(det.box, shape)
         total_s = time.perf_counter() - t0
         times = {
             "roi_ms": 1000 * (t1 - t0),
@@ -230,16 +270,3 @@ class FramePipeline:
             "total_ms": 1000 * total_s,
         }
         return detections, times
-
-    def _track(self, detections: List[Detection], pose: Optional[np.ndarray]) -> None:
-        """Replaces per-frame probabilities by the track's vote (in place)."""
-        centers = np.array([d.box.center for d in detections]).reshape(-1, 3)
-        probabilities = np.array([d.pred.probabilities for d in detections])
-        tracked = self.tracker.update(centers, probabilities, pose)
-        for det, state in zip(detections, tracked):
-            best = int(np.argmax(state.probabilities))
-            det.pred = Prediction(
-                best, self.class_names[best], float(state.probabilities[best]), state.probabilities
-            )
-            det.confirmed = state.confirmed
-            det.track_id = state.track_id

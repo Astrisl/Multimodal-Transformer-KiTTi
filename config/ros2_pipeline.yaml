@@ -19,6 +19,7 @@ roi_extraction:
     max_cluster_points: 20000
     min_size: [0.2, 0.2, 0.4]     # m, l/w/h; smaller clusters are clutter
     max_size: [7.0, 3.5, 3.5]     # m, larger clusters are walls / buildings
+    reliable_input: false         # true only when the publishers are reliable (kitti_player): no lost frames
 
 multimodal_inference:
   ros__parameters:
@@ -32,6 +33,7 @@ multimodal_inference:
     max_sync_dt: 0.05             # s, max LiDAR-camera stamp difference
     image_buffer_size: 10
     sync_queue_size: 10           # scans waiting for their candidates; must cover ROI latency
+    reliable_input: false         # true only when the publishers are reliable (kitti_player): no lost frames
     image_padding: 5
     min_image_brightness: 15.0    # 0..255, darker patches -> LiDAR-only (NFR-05)
     class_names: [Car, Pedestrian, Cyclist, Background]  # the torch backend reads them from the checkpoint
@@ -47,6 +49,14 @@ multimodal_inference:
     device: cuda
     fp16: false                   # full FP16 is ~3.6x slower than FP32 on a GTX 1650 (no tensor cores) and can overflow; use TensorRT FP16 on Jetson
     max_batch: 32
+    image_candidates: false       # also take candidates from 2D person detections (needs the camera)
+    person_score: 0.3             # score threshold of the 2D person detector
+    track: false                  # link objects between frames and vote for the class
+    track_min_hits: 2             # frames before a track is published
+    track_window: 5               # frames whose class probabilities are averaged
+    track_gate: 2.0               # m, max distance between a track and its next detection
+    track_instant_confidence: 0.0 # publish a new track at once at this class probability; 0.0 = off
+    tracking_frame: world         # fixed TF frame of the tracker; "" = sensor frame
     journal_db: ""                # e.g. journal/detections.sqlite; empty disables logging
     session_location: ""
 

@@ -5,6 +5,7 @@
 #   drive   e.g. 2011_09_26_drive_0009_sync (default); looked up in ~/kitti_raw/<date>/
 #   RECORD=1      RViz2 runs on a virtual display (Xvfb) and is recorded with ffmpeg
 #   OUT=<dir>     logs and video (default runs/ros2_drive/<drive>)
+#   LAUNCH_ARGS   extra launch arguments, e.g. "image_candidates:=true track:=true"
 # RViz2 uses software OpenGL: with hardware OpenGL it crashes under WSLg.
 set -eo pipefail
 source /opt/ros/humble/setup.bash
@@ -18,6 +19,8 @@ OUT=${OUT:-$REPO/runs/ros2_drive/$DRIVE}
 mkdir -p "$OUT"
 cd "$REPO"
 export PYTHONUNBUFFERED=1 LIBGL_ALWAYS_SOFTWARE=1
+# Weights of the 2D person detector (image_candidates) are cached with the project.
+export TORCH_HOME=${TORCH_HOME:-$REPO/data/torch_home}
 
 if [ "${RECORD:-0}" = 1 ]; then
   Xvfb :99 -screen 0 1280x800x24 -nolisten tcp > "$OUT/xvfb.log" 2>&1 &
@@ -30,7 +33,7 @@ fi
 
 timeout -s INT "$DURATION" ros2 launch src/ros2_nodes/launch/scene_analysis.launch.py \
     kitti_raw_dir:="$DRIVE_DIR" rviz_config:="$REPO/config/rviz/kitti_drive.rviz" \
-    use_slam:=false python:="$VENV/bin/python" > "$OUT/launch.log" 2>&1 &
+    use_slam:=false python:="$VENV/bin/python" ${LAUNCH_ARGS:-} > "$OUT/launch.log" 2>&1 &
 LAUNCH=$!
 
 sleep 60  # model loading and CUDA warm-up

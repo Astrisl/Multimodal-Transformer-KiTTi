@@ -2,8 +2,14 @@
 
 import numpy as np
 
-from multimodal_transformer.model.frame_pipeline import FramePipeline
-from multimodal_transformer.model.inference_engine import InferenceBackend, ObjectClassifier
+from multimodal_transformer.data_pipeline.roi_extraction import ObjectCandidate
+from multimodal_transformer.model.frame_pipeline import FramePipeline, resolve_detections
+from multimodal_transformer.model.inference_engine import (
+    InferenceBackend,
+    ObjectClassifier,
+    Prediction,
+)
+from multimodal_transformer.utils.geometry import OrientedBox
 from multimodal_transformer.utils.tracking import ClassVotingTracker
 from test_image_candidates import box_in_image, person_by_wall
 
@@ -79,3 +85,41 @@ def test_tracker_confirms_the_person_on_the_second_frame(kitti_calibration):
     assert shown.pred.class_name == "Pedestrian"
     assert shown.track_id == next(d.track_id for d in first if d.source == "image")
     assert pipeline.run(np.zeros((0, 4), np.float32), None)[0] == []  # empty scan
+
+
+def test_resolve_detections_as_in_the_ros_node():
+    """Classified candidates arrive as plain boxes (the inference node has no scene)."""
+
+    def candidate(x, y, size, source="cluster"):
+        box = OrientedBox.from_lidar((x, y, 0.0), size, 0.0)
+        return ObjectCandidate(box, 0.0, np.array(size), np.zeros((0, 4)), source)
+
+    def prediction(name, confidence=0.9):
+        probabilities = np.full(len(NAMES), (1 - confidence) / (len(NAMES) - 1))
+        probabilities[NAMES.index(name)] = confidence
+        return Prediction(NAMES.index(name), name, confidence, probabilities)
+
+    candidates = [
+        candidate(10.0, 0.0, (6.0, 0.4, 2.0)),  # wall that swallowed a person
+        candidate(20.0, 5.0, (4.0, 1.8, 1.5)),  # car
+        candidate(10.2, 0.1, (0.6, 0.6, 1.8), "image"),  # the person, from the image
+    ]
+    predictions = [prediction("Background"), prediction("Car"), prediction("Pedestrian")]
+
+    resolved = resolve_detections(candidates, predictions, NAMES)
+    assert [d.index for d in resolved] == [1, 2]  # the Background cluster lost
+    assert all(d.published(0.5) for d in resolved)
+
+    # With a tracker the labels appear on the second frame and keep their track ids; the
+    # sensor moved 1 m forward, which the pose compensates.
+    tracker = ClassVotingTracker(min_hits=2)
+    first = resolve_detections(candidates, predictions, NAMES, tracker=tracker, pose=np.eye(4))
+    assert not any(d.published(0.5) for d in first)
+    pose = np.eye(4)
+    pose[0, 3] = 1.0
+    moved = [
+        candidate(c.box.center[0] - 1.0, c.box.center[1], c.size_lwh, c.source) for c in candidates
+    ]
+    second = resolve_detections(moved, predictions, NAMES, tracker=tracker, pose=pose)
+    assert [d.pred.class_name for d in second if d.published(0.5)] == ["Car", "Pedestrian"]
+    assert [d.track_id for d in second] == [d.track_id for d in first]

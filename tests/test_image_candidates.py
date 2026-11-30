@@ -6,6 +6,7 @@ from multimodal_transformer.data_pipeline.image_candidates import (
     densest_range,
     duplicate_losers,
     frustum_candidates,
+    ground_from_boxes,
 )
 from multimodal_transformer.data_pipeline.roi_extraction import (
     ObjectCandidate,
@@ -83,3 +84,22 @@ def test_cluster_with_object_class_wins_over_image_candidate():
     assert duplicate_losers(candidates, names) == [1, 2]
     names[3] = "Background"  # nothing found in that 2D box after all
     assert duplicate_losers(candidates, names) == [1, 3]
+
+
+def test_ground_plane_is_recovered_from_box_bottoms():
+    rng = np.random.default_rng(0)
+    plane = np.array([0.02, -0.01, 1.0, 1.7])  # tilted ground about 1.7 m below the sensor
+    plane /= np.linalg.norm(plane[:3])
+    boxes = []
+    for x, y in rng.uniform([5, -15], [40, 15], size=(12, 2)):
+        ground_z = -(plane[0] * x + plane[1] * y + plane[3]) / plane[2]
+        height = rng.uniform(0.5, 2.0)
+        boxes.append(OrientedBox.from_lidar((x, y, ground_z + height / 2), (1.0, 1.0, height), 0.3))
+    # Two boxes that reach below the ground (the extractor leaves such boxes as they are).
+    boxes[3] = OrientedBox.from_lidar((10.0, 2.0, -2.2), (1.0, 1.0, 1.0), 0.0)
+    boxes[7] = OrientedBox.from_lidar((30.0, -5.0, -2.5), (1.0, 1.0, 1.5), 0.0)
+
+    np.testing.assert_allclose(ground_from_boxes(boxes), plane, atol=1e-6)
+    assert ground_from_boxes(boxes[:3]) is None  # too few boxes to trust
+    wall = [OrientedBox.from_lidar((x, 0.0, x), (1.0, 1.0, 1.0), 0.0) for x in range(5, 12)]
+    assert ground_from_boxes(wall) is None  # a 45 degree slope is not the ground

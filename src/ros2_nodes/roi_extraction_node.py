@@ -18,12 +18,15 @@ import time
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from vision_msgs.msg import Detection3DArray
 
 from multimodal_transformer.data_pipeline.roi_extraction import RoiConfig, RoiExtractor
-from multimodal_transformer.ros2_nodes.conversions import make_detection, pointcloud2_to_array
+from multimodal_transformer.ros2_nodes.conversions import (
+    make_detection,
+    pointcloud2_to_array,
+    sensor_qos,
+)
 
 
 class RoiExtractionNode(Node):
@@ -32,6 +35,7 @@ class RoiExtractionNode(Node):
         defaults = RoiConfig()
         self.declare_parameter("lidar_topic", "/lidar/points")
         self.declare_parameter("candidates_topic", "/roi/candidates")
+        self.declare_parameter("reliable_input", False)
         for name, value in vars(defaults).items():
             self.declare_parameter(name, list(value) if isinstance(value, tuple) else value)
 
@@ -48,7 +52,7 @@ class RoiExtractionNode(Node):
             PointCloud2,
             self.get_parameter("lidar_topic").value,
             self.on_scan,
-            qos_profile_sensor_data,
+            sensor_qos(5, self.get_parameter("reliable_input").value),
         )
         self._times = []
         self.get_logger().info(f"ROI extraction ready: {cfg}")
