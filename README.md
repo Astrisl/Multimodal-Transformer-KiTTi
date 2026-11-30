@@ -129,6 +129,8 @@ pre-commit install          # black + flake8 перед кожним коміт�
    ros2 launch src/ros2_nodes/launch/scene_analysis.launch.py \
        kitti_raw_dir:=data/kitti_raw/2011_09_26/2011_09_26_drive_0009_sync \
        rviz_config:=config/rviz/kitti_drive.rviz use_slam:=false
+   # те саме з детектором людей на зображенні та трекером із голосуванням за клас
+   ros2 launch src/ros2_nodes/launch/scene_analysis.launch.py        kitti_raw_dir:=data/kitti_raw/2011_09_26/2011_09_26_drive_0009_sync        rviz_config:=config/rviz/kitti_drive.rviz use_slam:=false image_candidates:=true track:=true
    # окремі кадри KITTI Object замість сенсорів
    ros2 launch src/ros2_nodes/launch/scene_analysis.launch.py kitti_split_dir:=$KITTI_ROOT/training use_slam:=false
    # живі сенсори + FAST-LIO2
@@ -145,8 +147,10 @@ pre-commit install          # black + flake8 перед кожним коміт�
    wsl -d Ubuntu-22.04 -u root -- bash scripts/wsl/run_drive.sh 2011_09_26_drive_0009_sync 200
    # з записом вікна RViz2 у runs/ros2_drive/<поїздка>/rviz.mp4 (віртуальний дисплей Xvfb)
    wsl -d Ubuntu-22.04 -u root -- env RECORD=1 bash scripts/wsl/run_drive.sh
+   # з детектором людей і трекером
+   wsl -d Ubuntu-22.04 -u root -- env LAUNCH_ARGS="image_candidates:=true track:=true" bash scripts/wsl/run_drive.sh
    ```
-   На GTX 1650 конвеєр публікує результати з частотою 4,0 Гц (512 токенів точок; з 1024 токенами й до
+   На GTX 1650 конвеєр публікує результати з частотою 4,0–4,3 Гц, а з детектором людей і трекером – 3,0 Гц (512 токенів точок; з 1024 токенами й до
    оптимізації етапів на процесорі – 1,9–2,1 Гц); послідовне виконання (`drive_demo`) дає 4,8–5,3 кадра/с. RViz2 використовує програмний
    OpenGL, бо з апаратним під WSLg завершується з помилкою.
 
@@ -156,7 +160,7 @@ pre-commit install          # black + flake8 перед кожним коміт�
 ## Тестування та стиль коду
 
 ```bash
-pytest                 # 66 тестів: проєкція, OBB, нормалізація, датасет, ROI, кандидати за зображенням, трекер, модель, ONNX, навчання, журнал
+pytest                 # 71 тест: проєкція, OBB, нормалізація, датасет, ROI, кандидати за зображенням, трекер, повний кадр, модель, ONNX, навчання, журнал
 black --check src tests
 flake8 src tests
 ```
