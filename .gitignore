@@ -42,3 +42,6 @@ checkpoints/
 # ROS 2 workspace build output
 log/
 install/
+
+# Files for the faculty Moodle, made by thesis/make_submission.py
+thesis/submission/

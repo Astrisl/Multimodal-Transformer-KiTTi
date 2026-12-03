@@ -1,8 +1,16 @@
-"""Bibliography of the thesis (DSTU 8302:2015 style). Keys are cited in the text as [@key]."""
+"""Bibliography of the thesis (DSTU 8302:2015 style). Keys are cited in the text as [@key].
+
+Entries are written with all authors in front; ``REFERENCES`` holds them in the form the
+standard asks for: up to four authors stay in front, and a work of five or more is described
+under its title with the first three authors after a slash ("Title / A. Author, B. Author,
+C. Author et al. Source").
+"""
+
+import re
 
 ACCESSED = "дата звернення: 21.11.2026"
 
-REFERENCES = {
+_ENTRIES = {
     "vaswani2017": "Vaswani A., Shazeer N., Parmar N., Uszkoreit J., Jones L., Gomez A. N., Kaiser Ł., Polosukhin I. Attention Is All You Need. Advances in Neural Information Processing Systems 30 (NIPS 2017). Long Beach, 2017. P. 5998–6008.",
     "bai2022transfusion": "Bai X., Hu Z., Zhu X., Huang Q., Chen Y., Fu H., Tai C.-L. TransFusion: Robust LiDAR-Camera Fusion for 3D Object Detection with Transformers. Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR). New Orleans, 2022. P. 1090–1099.",
     "liu2023bevfusion": "Liu Z., Tang H., Amini A., Yang X., Mao H., Rus D. L., Han S. BEVFusion: Multi-Task Multi-Sensor Fusion with Unified Bird's-Eye View Representation. IEEE International Conference on Robotics and Automation (ICRA). London, 2023. P. 2774–2781.",
@@ -48,3 +56,23 @@ REFERENCES = {
     "fischler1981ransac": "Fischler M. A., Bolles R. C. Random Sample Consensus: A Paradigm for Model Fitting with Applications to Image Analysis and Automated Cartography. Communications of the ACM. 1981. Vol. 24, No. 6. P. 381–395.",
     "ester1996dbscan": "Ester M., Kriegel H.-P., Sander J., Xu X. A Density-Based Algorithm for Discovering Clusters in Large Spatial Databases with Noise. Proceedings of the 2nd International Conference on Knowledge Discovery and Data Mining (KDD-96). Portland, 1996. P. 226–231.",
 }
+
+_INITIALS = r"(?:[A-ZŁ]\.(?:-[A-Z]\.)?)(?: [A-ZŁ]\.(?:-[A-Z]\.)?)*"
+_AUTHOR = re.compile(rf"([^\W\d][\w'’-]*(?: [^\W\d][\w'’-]*)?) ({_INITIALS})(?:, et al\.)?(?:, | )")
+
+
+def _by_title(entry: str) -> str:
+    """Moves five or more authors behind the title, keeping the first three."""
+    authors, pos = [], 0
+    while match := _AUTHOR.match(entry, pos):
+        authors.append(f"{match.group(2)} {match.group(1)}")
+        pos = match.end()
+        if entry[match.end() - 2] != ",":
+            break
+    if len(authors) < 5 and "et al." not in entry[:pos]:
+        return entry
+    title, rest = entry[pos:].split(". ", 1)
+    return f"{title} / {', '.join(authors[:3])} et al. {rest}"
+
+
+REFERENCES = {key: _by_title(entry) for key, entry in _ENTRIES.items()}

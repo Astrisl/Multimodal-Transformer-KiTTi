@@ -40,7 +40,20 @@ FONT = "Times New Roman"
 TEXT_WIDTH_CM = 17.5
 NO_TOC = {"АНОТАЦІЯ", "ABSTRACT"}
 
-TOPIC = "Мультимодальна система класифікації об'єктів дорожньої сцени на основі Transformer-злиття даних RGB-камери та LiDAR"
+STUDENT_DATIVE = "Яремківу Роману Миколайовичу"
+CALENDAR_PLAN = (
+    ("Аналіз літератури: сенсори, методи обробки хмар точок, мультимодальне злиття", "березень 2026 р."),
+    ("Конвеєр підготовки даних KITTI та геометричне узгодження сенсорів", "квітень 2026 р."),
+    ("Проєктування, реалізація та навчання мультимодальної моделі", "травень 2026 р."),
+    ("Експорт моделі в ONNX/TensorRT, вузли ROS 2", "жовтень 2026 р."),
+    ("Експериментальні дослідження якості, стійкості та швидкодії", "жовтень – листопад 2026 р."),
+    ("Оформлення пояснювальної записки та презентації", "листопад 2026 р."),
+    ("Попередній захист на переддипломному семінарі кафедри", "2–4 грудня 2026 р."),
+    ("Подання остаточної електронної версії роботи", "до 8 грудня 2026 р."),
+    ("Захист кваліфікаційної роботи", "21 грудня 2026 р."),
+)  # fmt: skip
+# Exactly as approved by the Academic Council of the faculty (minutes No. 07/26 of 26.06.2026).
+TOPIC = "Мультимодальний аналіз сцени на основі технології LiDAR і IR-відео з використанням трансформерних архітектур"
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -276,13 +289,13 @@ class ThesisBuilder:
     def title_page(self) -> None:
         c = WD_ALIGN_PARAGRAPH.CENTER
         for line in ("МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ", "Львівський національний університет імені Івана Франка",
-                     "Факультет електроніки та комп'ютерних технологій", "Кафедра [назва кафедри]"):  # fmt: skip
+                     "Факультет електроніки та комп'ютерних технологій", "Кафедра системного проектування"):  # fmt: skip
             p = self.para(line, indent=False, align=c, bold=True)
             p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
         self.para()
         right = Cm(8.5)
         for text, bold in (("Допустити до захисту", True), ("Зав. кафедри", False),
-                           ("_________ [звання, Ім'я ПРІЗВИЩЕ]", True), ("«___» ____________ 2026 р.", False)):  # fmt: skip
+                           ("_________ доц. Роман ШУВАР", False), ("«___» ____________ 2026 р.", False)):  # fmt: skip
             p = self.para(text, indent=False, bold=bold)
             p.paragraph_format.left_indent = right
             p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -294,15 +307,15 @@ class ThesisBuilder:
         p = self.para("Магістр", indent=False, align=c, bold=True)
         p.runs[0].underline = True
         p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
-        p = self.para("(освітній рівень)", indent=False, align=c, size=10)
+        p = self.para("(освітній ступінь)", indent=False, align=c, size=10)
         p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
         self.para()
         self.para(TOPIC, indent=False, align=c, bold=True)
         self.para()
-        for text, bold in (("Виконав:", False), ("студент групи ФеІм-[__]", False), ("спеціальності 122 – Комп'ютерні науки", False),
-                           ("", False), ("___________ [Ім'я ПРІЗВИЩЕ]", True), ("", False), ("Науковий керівник:", False),
-                           ("___________ [звання, Ім'я ПРІЗВИЩЕ]", True), ("«___» ____________ 2026 р.", False), ("", False),
-                           ("Рецензент:", False), ("___________ [звання, Ім'я ПРІЗВИЩЕ]", True)):  # fmt: skip
+        for text, bold in (("Виконав:", False), ("студент групи ФЕІм-22", False), ("спеціальності F3 Комп'ютерні науки", False),
+                           ("", False), ("___________ Роман ЯРЕМКІВ", False), ("", False), ("Науковий керівник:", False),
+                           ("___________ доц. Роман МИСЮК", False), ("«___» ____________ 2026 р.", False), ("", False),
+                           ("Рецензент:", False), ("___________ [звання, Ім'я ПРІЗВИЩЕ]", False)):  # fmt: skip
             p = self.para(text, indent=False, bold=bold)
             p.paragraph_format.left_indent = right
             p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -311,11 +324,131 @@ class ThesisBuilder:
         self.para("Львів 2026", indent=False, align=c)
         self.page_break()
 
+    def _form_line(self, label: str, value: str = "", blank: int = 0, size: int = 12):
+        """One line of the assignment form: a label and an underlined value or a blank."""
+        p = self.doc.add_paragraph()
+        p.paragraph_format.first_line_indent = Cm(0)
+        p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+        p.paragraph_format.space_after = Pt(3)
+        p.add_run(label).font.size = Pt(size)
+        if value:
+            run = p.add_run(value)
+            run.underline = True
+            run.font.size = Pt(size)
+        if blank:
+            p.add_run("_" * blank).font.size = Pt(size)
+        return p
+
+    def _form_note(self, text: str, align=WD_ALIGN_PARAGRAPH.CENTER):
+        p = self.para(text, indent=False, align=align, size=8)
+        p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+        return p
+
+    def _form_table(self, widths: list[float], rows: list[list[str]]) -> None:
+        table = self.doc.add_table(rows=0, cols=len(widths))
+        table.style = "Table Grid"
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        table.autofit = False
+        for r_i, cells in enumerate(rows):
+            row = table.add_row()
+            cant_split(row)
+            for c_i, text in enumerate(cells):
+                cell = row.cells[c_i]
+                cell.width = Cm(widths[c_i])
+                set_cell_margins(cell)
+                p = cell.paragraphs[0]
+                p.paragraph_format.first_line_indent = Cm(0)
+                p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+                centred = r_i == 0 or c_i != 1
+                p.paragraph_format.alignment = (
+                    WD_ALIGN_PARAGRAPH.CENTER if centred else WD_ALIGN_PARAGRAPH.LEFT
+                )
+                p.add_run(text).font.size = Pt(12)
+
     def task_page(self) -> None:
-        self.heading("ЗАВДАННЯ НА МАГІСТЕРСЬКУ РОБОТУ", 1, toc=False)
-        self.para("[Бланк завдання (Додаток Б методичних рекомендацій) заповнює науковий керівник з обох боків аркуша. "
-                  "Його вкладають у пояснювальну записку другим аркушем замість цієї сторінки.]",
-                  indent=False, align=WD_ALIGN_PARAGRAPH.CENTER)  # fmt: skip
+        """The assignment form of the university, filled in (two sides of one sheet)."""
+        c, left = WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.LEFT
+        p = self.para("ЛЬВІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ імені ІВАНА ФРАНКА", indent=False, align=c, bold=True, size=13)  # fmt: skip
+        p.paragraph_format.space_after = Pt(8)
+        self._form_line("Факультет ", "електроніки та комп'ютерних технологій")
+        self._form_line("Кафедра ", "системного проектування")
+        self._form_line("Освітній ступінь ", "магістр")
+        self._form_line("Спеціальність ", "F3 Комп'ютерні науки")
+        self._form_line("Освітня програма ", blank=50)
+        for text, bold in (("«ЗАТВЕРДЖУЮ»", True), ("Завідувач кафедри", False),
+                           ("_____________ доц. Роман ШУВАР", False), ("«____» _______________ 20___ року", False)):  # fmt: skip
+            p = self.para(text, indent=False, align=left, bold=bold, size=12)
+            p.paragraph_format.left_indent = Cm(10.0)
+            p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+            p.paragraph_format.space_after = Pt(3)
+        p = self.para("З  А  В  Д  А  Н  Н  Я", indent=False, align=c, bold=True, size=16)
+        p.paragraph_format.space_before = Pt(8)
+        p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+        p = self.para(
+            "НА  КВАЛІФІКАЦІЙНУ РОБОТУ  СТУДЕНТУ", indent=False, align=c, bold=True, size=12
+        )
+        p.paragraph_format.space_after = Pt(4)
+        self._form_line("", STUDENT_DATIVE).paragraph_format.alignment = c
+        self._form_note("(прізвище, ім'я, по батькові)")
+        self._form_line("1. Тема роботи ", TOPIC)
+        self._form_line(
+            "керівник роботи ", "Мисюк Роман Володимирович, кандидат технічних наук, доцент"
+        )
+        self._form_note("(прізвище, ім'я, по батькові, науковий ступінь, вчене звання)")
+        self._form_line(
+            "затверджені Вченою радою факультету ", "від «26» червня 2026 року, протокол № 07/26"
+        )
+        self._form_line("2. Строк подання студентом роботи ", "8 грудня 2026 р.")
+        self._form_line(
+            "3. Вихідні дані до роботи ",
+            "відкритий набір даних KITTI 3D Object Detection (7481 розмічений кадр: RGB-зображення, "
+            "хмари точок LiDAR Velodyne HDL-64E, калібрування сенсорів, 3D-бокси об'єктів) і "
+            "безперервні поїздки KITTI raw; класи об'єктів Car, Pedestrian, Cyclist; вимога до якості – "
+            "macro F1 не нижче 0,88; програмні засоби Python, PyTorch, ONNX, TensorRT, ROS 2 Humble; "
+            "обчислювальна платформа – ПК з GPU NVIDIA GeForce GTX 1650 (4 ГБ)",
+        )
+        self._form_line(
+            "4. Зміст розрахунково-пояснювальної записки (перелік питань, які потрібно розробити) ",
+            "вступ; аналіз методів мультимодального сприйняття дорожньої сцени; підготовка та "
+            "геометричне узгодження мультимодальних даних; проєктування та розроблення мультимодальної "
+            "Transformer-системи (модель, навчання, експорт в ONNX/TensorRT, вузли ROS 2); "
+            "експериментальне дослідження системи (якість класифікації, режим лише LiDAR, стійкість до "
+            "розрідження хмари точок, аналіз помилок, швидкодія, перевірка на безперервних поїздках); "
+            "висновки; список використаних джерел; додатки (охорона праці, опис програми, програмний код)",
+        )
+        self._form_line(
+            "5. Перелік графічного матеріалу (з точним зазначенням обов'язкових креслень) ",
+            "презентація до захисту: схема конвеєра підготовки даних, архітектура мультимодальної "
+            "моделі, граф вузлів ROS 2, таблиці й графіки результатів експериментів (якість за "
+            "класами, стійкість до розрідження, швидкодія), приклади роботи системи на поїздках KITTI",
+        )
+        self._form_line("6. Консультанти розділів роботи").paragraph_format.keep_with_next = True
+        self._form_table(
+            [3.0, 7.5, 3.5, 3.5],
+            [["Розділ", "Прізвище, ініціали та посада консультанта", "Підпис, дата: завдання видав", "Підпис, дата: завдання прийняв"],
+             ["", "", "", ""], ["", "", "", ""]],
+        )  # fmt: skip
+        self._form_line("7. Дата видачі завдання ", blank=45).paragraph_format.space_before = Pt(6)
+        p = self.para("КАЛЕНДАРНИЙ ПЛАН", indent=False, align=c, bold=True, size=13)
+        p.paragraph_format.space_before = Pt(10)
+        p.paragraph_format.space_after = Pt(4)
+        p.paragraph_format.keep_with_next = True
+        stages = [(name, when) for name, when in CALENDAR_PLAN]
+        self._form_table(
+            [1.2, 9.3, 4.5, 2.5],
+            [["№ з/п", "Назва етапів кваліфікаційної роботи", "Строк виконання етапів роботи", "Примітка"]]
+            + [[str(i + 1), name, when, ""] for i, (name, when) in enumerate(stages)],
+        )  # fmt: skip
+        for who, name in (("Студент", "Яремків Р. М."), ("Керівник роботи", "Мисюк Р. В.")):
+            p = self.para(f"{who}   ______________   ", indent=False, align=WD_ALIGN_PARAGRAPH.RIGHT, bold=True, size=12)  # fmt: skip
+            p.paragraph_format.space_before = Pt(12)
+            p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+            run = p.add_run(name)
+            run.underline = True
+            run.font.size = Pt(12)
+            self._form_note(
+                "( підпис )                (прізвище та ініціали)", WD_ALIGN_PARAGRAPH.RIGHT
+            )
         self.page_break()
 
     def toc(self) -> None:
